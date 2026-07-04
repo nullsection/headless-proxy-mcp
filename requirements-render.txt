@@ -1,0 +1,12 @@
+# Optional: enables the headless-browser render tier — browse(render="auto"/"always")
+# and the `render` tool — which drives a REAL Chromium that executes JavaScript and
+# passes JS anti-bot challenges (Cloudflare, DataDome, AliExpress).
+#
+# Install, then download the browser binary:
+#   pip install -r requirements-render.txt
+#   patchright install chromium
+#
+# patchright is a patched, undetected drop-in for Playwright (hides navigator.webdriver
+# and the CDP/Runtime.enable leaks). Vanilla `playwright` also works as a weaker
+# fallback if patchright is absent.
+patchright>=1.40

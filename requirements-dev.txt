@@ -1,0 +1,5 @@
+# Test/dev dependencies. Runtime deps are in requirements.txt.
+# The unit tests are hermetic — they stub curl_cffi/mcp so no native libs or
+# network are required. Just:  python -m pytest tests/
+pytest>=8.0.0
+coverage>=7.0.0

@@ -18,6 +18,11 @@ __pycache__/
 venv/
 env/
 .pytest_cache/
+.coverage
+htmlcov/
+
+# Scratch / scraped artifacts
+scratch_*.html
 
 # OS / editor
 .DS_Store
