@@ -549,6 +549,9 @@ def _do_render(
     wait_selector: Optional[str] = None,
     wait_ms: Optional[int] = None,
     timeout: Optional[float] = None,
+    press: Optional[list[str]] = None,
+    scrolls: int = 0,
+    warm: Optional[list[str]] = None,
 ) -> str:
     """Fetch a URL through a real headless browser and format like _do_request."""
     try:
@@ -558,6 +561,9 @@ def _do_render(
             wait_selector=wait_selector,
             wait_ms=wait_ms,
             timeout=timeout,
+            press=press,
+            scrolls=scrolls,
+            warm=warm,
         )
     except browser_engine.RenderUnavailable as exc:
         return f"ERROR: render engine unavailable — {exc}"
@@ -663,13 +669,16 @@ def build_server():
         wait_ms: Optional[int] = None,
         proxy: Optional[str] = None,
         timeout: float = 45.0,
+        press: Optional[list[str]] = None,
+        scrolls: int = 0,
+        warm: Optional[list[str]] = None,
     ) -> str:
         """Load a URL in a REAL headless browser (executes JavaScript).
 
         Use for single-page apps, infinite-scroll/XHR-driven content, or sites
         that serve a JS anti-bot challenge (Cloudflare, DataDome, AliExpress).
         Heavier than `browse` — only reach for it when plain HTTP comes back
-        thin or challenge-walled.
+        thin or challenge-walled. See docs/anti-bot-bypass.md for the playbook.
 
         Args:
             url: The full URL to load.
@@ -680,10 +689,18 @@ def build_server():
             proxy: Optional per-request proxy URL (residential recommended for
                 aggressive anti-bot sites).
             timeout: Navigation timeout in seconds.
+            press: Keys to tap after load, e.g. ["Escape"] to dismiss a login
+                modal (works on Facebook Marketplace's login overlay).
+            scrolls: Number of lazy-load scrolls before capture (infinite feeds).
+            warm: URLs to visit BEFORE the target (organic step-down navigation),
+                e.g. ["https://site/", "https://site/category/"] to mature an
+                anti-bot cookie so the deep page isn't cold-linked. Pair with a
+                persistent profile (RENDER_USER_DATA_DIR) + RENDER_CHANNEL=chrome
+                to get past PerimeterX-class walls.
         """
         return _do_render(
-            url, extract=extract, proxy=proxy,
-            wait_selector=wait_selector, wait_ms=wait_ms, timeout=timeout,
+            url, extract=extract, proxy=proxy, wait_selector=wait_selector,
+            wait_ms=wait_ms, timeout=timeout, press=press, scrolls=scrolls, warm=warm,
         )
 
     @mcp.tool()

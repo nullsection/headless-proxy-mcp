@@ -98,6 +98,17 @@ RENDER_TIMEZONE = os.environ.get("RENDER_TIMEZONE", "America/New_York")
 RENDER_VIEWPORT = os.environ.get("RENDER_VIEWPORT", "1280x800")
 RENDER_UA = os.environ.get("RENDER_UA", "").strip()
 
+# Persistent Chrome profile dir (user-data-dir). Reusing a warmed profile banks
+# anti-bot cookies (e.g. PerimeterX's _px3) and logins across runs — the single
+# most effective way past hard walls when running on your own machine. Combine
+# with RENDER_CHANNEL=chrome. Empty = ephemeral throwaway profile each run.
+RENDER_USER_DATA_DIR = os.environ.get("RENDER_USER_DATA_DIR", "").strip()
+
+# Extra Chromium launch flags (comma-separated), appended to the defaults. On
+# Windows, "--use-angle=d3d11" forces real-GPU WebGL and kills the SwiftShader
+# renderer tell that anti-bot systems flag on headless.
+RENDER_EXTRA_ARGS = os.environ.get("RENDER_EXTRA_ARGS", "").strip()
+
 # Launch flags that reduce automation tells without breaking rendering.
 _LAUNCH_ARGS = (
     "--disable-blink-features=AutomationControlled",
@@ -188,9 +199,31 @@ def _context_kwargs(user_agent: Optional[str]) -> dict[str, Any]:
     return kwargs
 
 
+def _launch_args() -> list[str]:
+    """Default launch flags plus any comma-separated RENDER_EXTRA_ARGS."""
+    args = list(_LAUNCH_ARGS)
+    if RENDER_EXTRA_ARGS:
+        args += [a.strip() for a in RENDER_EXTRA_ARGS.split(",") if a.strip()]
+    return args
+
+
 def _sanitize_ua(ua: str) -> str:
     """Strip the 'HeadlessChrome' tell so the UA matches a normal Chrome."""
     return ua.replace("HeadlessChrome", "Chrome") if ua else ua
+
+
+def _probe_clean_ua(pw: Any, launch_kwargs: dict[str, Any]) -> Optional[str]:
+    """Launch a throwaway browser to read its real UA, headless tell stripped.
+
+    Needed for persistent-context launches, where there's no separate browser
+    handle to probe after the context exists.
+    """
+    browser = pw.chromium.launch(**launch_kwargs)
+    try:
+        ua = browser.new_context().new_page().evaluate("() => navigator.userAgent")
+    finally:
+        browser.close()
+    return _sanitize_ua(ua) if ua else None
 
 
 def _resolve_user_agent(browser: Any, explicit: Optional[str]) -> Optional[str]:
@@ -219,38 +252,75 @@ def _render_sync(
     wait_ms: int,
     timeout: float,
     user_agent: Optional[str],
+    press: Optional[list[str]],
+    scrolls: int,
+    warm: Optional[list[str]],
+    user_data_dir: Optional[str],
 ) -> RenderResult:
     """The actual Playwright work. MUST run in a thread with no asyncio loop."""
     timeout_ms = int(timeout * 1000)
     with engine.sync_playwright() as pw:
         launch_kwargs: dict[str, Any] = {
             "headless": RENDER_HEADLESS,
-            "args": list(_LAUNCH_ARGS),
+            "args": _launch_args(),
         }
         if RENDER_CHANNEL:
             launch_kwargs["channel"] = RENDER_CHANNEL
         if proxy:
             launch_kwargs["proxy"] = {"server": proxy}
 
-        browser = pw.chromium.launch(**launch_kwargs)
-        try:
+        udir = user_data_dir or RENDER_USER_DATA_DIR
+        browser = None
+        if udir:
+            # Persistent profile: reuse a warmed user-data-dir (banked cookies).
+            ua = user_agent or RENDER_UA or _probe_clean_ua(pw, launch_kwargs)
+            context = pw.chromium.launch_persistent_context(
+                udir, **launch_kwargs, **_context_kwargs(ua)
+            )
+            if engine.needs_stealth:
+                context.add_init_script(_STEALTH_JS)
+            page = context.pages[0] if context.pages else context.new_page()
+        else:
+            browser = pw.chromium.launch(**launch_kwargs)
             ua = _resolve_user_agent(browser, user_agent)
             context = browser.new_context(**_context_kwargs(ua))
             if engine.needs_stealth:
                 context.add_init_script(_STEALTH_JS)
             page = context.new_page()
+
+        try:
+            # Organic step-down navigation matures anti-bot cookies before the
+            # target — cold-linking a deep/high-value URL trips PerimeterX etc.
+            for step in warm or []:
+                page.goto(step, wait_until=wait_until, timeout=timeout_ms)
+                page.wait_for_timeout(2500)
+                try:
+                    page.mouse.wheel(0, 1600)
+                except Exception:
+                    pass
+                page.wait_for_timeout(1500)
+
             resp = page.goto(url, wait_until=wait_until, timeout=timeout_ms)
+            # Dismiss overlays (e.g. Facebook's login modal) by pressing keys.
+            for key in press or []:
+                page.keyboard.press(key)
+                page.wait_for_timeout(600)
             if wait_selector:
                 page.wait_for_selector(wait_selector, timeout=timeout_ms)
             if wait_ms:
                 page.wait_for_timeout(wait_ms)
+            # Scroll to trigger lazy-loaded / infinite-scroll content.
+            for _ in range(max(0, scrolls)):
+                page.mouse.wheel(0, 2200)
+                page.wait_for_timeout(900)
             html = page.content()
             status = resp.status if resp is not None else 0
             final_url = page.url
-            context.close()
             return RenderResult(status, final_url, html, engine.name)
         finally:
-            browser.close()
+            context.close()  # persists the profile when persistent
+            if browser is not None:
+                browser.close()
 
 
 def render_page(
@@ -262,11 +332,21 @@ def render_page(
     wait_ms: Optional[int] = None,
     timeout: Optional[float] = None,
     user_agent: Optional[str] = None,
+    press: Optional[list[str]] = None,
+    scrolls: int = 0,
+    warm: Optional[list[str]] = None,
+    user_data_dir: Optional[str] = None,
 ) -> RenderResult:
     """Render ``url`` in a real headless browser and return the final HTML.
 
     Runs the sync Playwright API inside a dedicated worker thread so it is safe
     to call from an asyncio context (as the MCP server is).
+
+    `press` is a list of keys tapped after load (e.g. ["Escape"] to dismiss a
+    login modal); `scrolls` triggers that many lazy-load scrolls before capture.
+    `warm` is a list of URLs to visit *before* the target (organic step-down
+    navigation) to mature anti-bot cookies; `user_data_dir` reuses a persistent
+    Chrome profile. See docs/anti-bot-bypass.md for the full playbook.
 
     Raises RenderUnavailable if no engine is installed, or RenderError on
     navigation/timeout failure.
@@ -289,6 +369,10 @@ def render_page(
                 wait_ms=wait_ms,
                 timeout=timeout,
                 user_agent=user_agent,
+                press=press,
+                scrolls=scrolls,
+                warm=warm,
+                user_data_dir=user_data_dir,
             )
         except BaseException as exc:  # noqa: BLE001 - surfaced to caller below
             box["error"] = exc

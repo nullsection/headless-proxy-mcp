@@ -27,12 +27,34 @@ class _FakeResp:
         self.status = status
 
 
+class _FakeKeyboard:
+    def __init__(self, rec):
+        self._rec = rec
+
+    def press(self, key):
+        self._rec.setdefault("keys", []).append(key)
+
+
+class _FakeMouse:
+    def __init__(self, rec):
+        self._rec = rec
+
+    def wheel(self, dx, dy):
+        self._rec.setdefault("wheel", []).append((dx, dy))
+
+    def move(self, x, y):
+        self._rec.setdefault("move", []).append((x, y))
+
+
 class _FakePage:
     def __init__(self, rec, html, status, final_url):
         self._rec, self._html, self._status, self._final = rec, html, status, final_url
         self.url = final_url or ""
+        self.keyboard = _FakeKeyboard(rec)
+        self.mouse = _FakeMouse(rec)
 
     def goto(self, url, wait_until=None, timeout=None):
+        self._rec.setdefault("gotos", []).append(url)
         self._rec["goto"] = {"url": url, "wait_until": wait_until, "timeout": timeout}
         if self._final is None:
             self.url = url
@@ -44,7 +66,7 @@ class _FakePage:
         self._rec["wait_selector"] = {"selector": selector, "timeout": timeout}
 
     def wait_for_timeout(self, ms):
-        self._rec["wait_ms"] = ms
+        self._rec.setdefault("waits", []).append(ms)
 
     def evaluate(self, expr):
         return self._rec.get(
@@ -60,6 +82,7 @@ class _FakePage:
 class _FakeContext:
     def __init__(self, rec, page):
         self._rec, self._page = rec, page
+        self.pages = []  # empty -> code calls new_page()
 
     def add_init_script(self, js):
         self._rec["init_script"] = js
@@ -90,6 +113,11 @@ class _FakeChromium:
     def launch(self, **kwargs):
         self._rec["launch_kwargs"] = kwargs
         return self._browser
+
+    def launch_persistent_context(self, user_data_dir, **kwargs):
+        self._rec["persistent_dir"] = user_data_dir
+        self._rec["persistent_kwargs"] = kwargs
+        return self._browser._context
 
 
 class _FakeCM:
@@ -172,7 +200,7 @@ def test_render_page_wait_selector(monkeypatch):
 def test_render_page_wait_ms(monkeypatch):
     rec = use_fake_engine(monkeypatch)
     be.render_page("https://x/", wait_ms=500)
-    assert rec["wait_ms"] == 500
+    assert 500 in rec["waits"]
 
 
 def test_render_page_user_agent(monkeypatch):
@@ -213,6 +241,60 @@ def test_render_page_status_zero_when_no_response(monkeypatch):
     use_fake_engine(monkeypatch, rec={"no_response": True})
     res = be.render_page("https://x/")
     assert res.status == 0
+
+
+# ---------------------------------------------------------------------------
+# Interaction: press keys, scroll, organic warm-up navigation
+# ---------------------------------------------------------------------------
+
+def test_render_page_presses_keys(monkeypatch):
+    rec = use_fake_engine(monkeypatch)
+    be.render_page("https://x/", press=["Escape", "Escape"])
+    assert rec["keys"] == ["Escape", "Escape"]
+
+
+def test_render_page_scrolls(monkeypatch):
+    rec = use_fake_engine(monkeypatch)
+    be.render_page("https://x/", scrolls=3)
+    assert len(rec.get("wheel", [])) == 3
+
+
+def test_render_page_warm_navigation_order(monkeypatch):
+    rec = use_fake_engine(monkeypatch)
+    be.render_page("https://target/", warm=["https://home/", "https://cat/"])
+    assert rec["gotos"] == ["https://home/", "https://cat/", "https://target/"]
+
+
+def test_launch_args_includes_extra(monkeypatch):
+    monkeypatch.setattr(be, "RENDER_EXTRA_ARGS", "--use-angle=d3d11,--mute-audio")
+    rec = use_fake_engine(monkeypatch)
+    be.render_page("https://x/")
+    args = rec["launch_kwargs"]["args"]
+    assert "--use-angle=d3d11" in args and "--mute-audio" in args
+
+
+# ---------------------------------------------------------------------------
+# Persistent profile (the PerimeterX-bypass mode)
+# ---------------------------------------------------------------------------
+
+def test_render_page_persistent_context(monkeypatch):
+    monkeypatch.setattr(be, "RENDER_UA", "")
+    rec = use_fake_engine(monkeypatch)  # fake evaluate() returns HeadlessChrome UA
+    be.render_page("https://x/", user_data_dir="C:/profiles/carsales")
+    assert rec["persistent_dir"] == "C:/profiles/carsales"
+    pk = rec["persistent_kwargs"]
+    assert pk["locale"] == be.RENDER_LOCALE            # context opts merged in
+    assert "Headless" not in pk["user_agent"]          # probed UA, tell stripped
+    assert rec["context_closed"] is True                # persists the profile
+
+
+def test_render_page_uses_user_data_dir_env(monkeypatch):
+    monkeypatch.setattr(be, "RENDER_USER_DATA_DIR", "C:/envprofile")
+    monkeypatch.setattr(be, "RENDER_UA", "UA/1")
+    rec = use_fake_engine(monkeypatch)
+    be.render_page("https://x/")
+    assert rec["persistent_dir"] == "C:/envprofile"
+    assert rec["persistent_kwargs"]["user_agent"] == "UA/1"  # RENDER_UA, no probe
 
 
 # ---------------------------------------------------------------------------

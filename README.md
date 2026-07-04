@@ -153,7 +153,9 @@ Set via environment variables (or `-e` flags at registration). See `.env.example
 | `RENDER_MODE`        | `auto`      | Browser-fallback policy for `browse`: `auto` \| `never` \| `always`. |
 | `RENDER_WAIT_UNTIL`  | `domcontentloaded` | Load state renders wait for; use `networkidle` for XHR-driven grids. |
 | `RENDER_HEADLESS`    | `1`         | `0` = headful window (max stealth, needs a display). |
-| `RENDER_CHANNEL`     | *(bundled)* | `chrome`/`msedge` to drive the real installed browser instead of bundled Chromium. |
+| `RENDER_CHANNEL`     | *(bundled)* | `chrome`/`msedge` to drive the real installed browser (new headless, real GPU). Recommended for hard walls. |
+| `RENDER_USER_DATA_DIR` | *(none)*  | Persistent Chrome profile dir — banks anti-bot cookies + logins across runs (the PerimeterX lever). |
+| `RENDER_EXTRA_ARGS`  | *(none)*    | Extra Chromium flags, comma-separated (e.g. `--use-angle=d3d11` for real-GPU WebGL on Windows). |
 | `RENDER_LOCALE` / `RENDER_TIMEZONE` / `RENDER_VIEWPORT` / `RENDER_UA` | `en-US` / `America/New_York` / `1280x800` / *(auto)* | Realistic browser context. UA defaults to the engine's real UA with the `HeadlessChrome` tell stripped. |
 
 See `.env.example` for the full render knob list (`RENDER_TIMEOUT`, `RENDER_WAIT_MS`, `RENDER_MIN_CONTENT_CHARS`).
@@ -194,8 +196,21 @@ patchright install chromium          # one-time browser download (or: playwright
 
 > Verified live: this tier passes AliExpress's `_tmd_/punish` captcha wall that blocks the HTTP
 > client, and renders the JS product grid. `navigator.webdriver` is hidden and the UA is cleaned
-> to a real Chrome string. For the most aggressive sites, add a residential `PROXY_URL` and/or
-> `RENDER_HEADLESS=0` (headful).
+> to a real Chrome string.
+
+### Getting past hard walls (PerimeterX / DataDome / Facebook)
+
+For aggressive bot managers, the render tier has a **persistent-profile + organic-navigation**
+mode. Verified live getting past **Carsales' PerimeterX** wall (which `403`s a cold session):
+
+- `RENDER_CHANNEL=chrome` + `RENDER_USER_DATA_DIR=<dedicated dir>` + `RENDER_EXTRA_ARGS=--use-angle=d3d11`
+- `render(url, warm=[...homepage, category...])` — step down to the deep page so the anti-bot
+  cookie matures instead of cold-linking.
+- `render(url, press=["Escape"])` — dismiss **Facebook Marketplace's** login overlay.
+
+**See [docs/anti-bot-bypass.md](docs/anti-bot-bypass.md) for the full playbook** — the wall tiers,
+the detection-signal table, the exact PerimeterX recipe, pacing/cooldown notes, and when to reach
+for a managed unblocker instead.
 
 ## Testing
 
@@ -269,6 +284,8 @@ headless-proxy-mcp/
 ├── .env.example              # configuration reference
 ├── .gitignore
 ├── README.md
+├── docs/
+│   └── anti-bot-bypass.md    # playbook: wall tiers, PerimeterX recipe, FB trick
 └── tests/
     ├── conftest.py            # stubs curl_cffi/mcp so tests run offline
     ├── test_proxy_browser.py  # hermetic unit tests — HTTP engine + tiered fallback
